@@ -83,7 +83,7 @@ def assign_payment_to_invoice(payment_id, invoice_id, amount):
     return wa().send("POST", "payments", payment_id, "AllocateInvoice", body=body)
 
 
-def create_invoice(contact_id, value, order_type="Undefined", internal_memo="", public_memo="", notes="",
+def create_invoice(contact_id, value, *, order_type="Undefined", internal_memo="", public_memo="", notes="",
                    document_date=None, created_by_id=None):
     """Create an invoice (needs a full-access API key)."""
     today = datetime.now(UTC).date()
@@ -119,7 +119,7 @@ def get_invoices_by_contact_id(contact_id, unpaid_only=False):
     return wa().get("invoices", **params)
 
 
-def create_payment_for_contact_id(contact_id, amount, tender_id=None, pay_type="Unknown", comment="",
+def create_payment_for_contact_id(contact_id, amount, *, tender_id=None, pay_type="Unknown", comment="",
                                   pay_date=None):
     body = {
         "Contact": {"Id": contact_id},

@@ -1,6 +1,8 @@
 from datetime import UTC, date, datetime
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 import generalfunctions as gf
 from tests.conftest import obj
 
@@ -38,6 +40,20 @@ def client(answers=None):
     wa = gf.WildApricot(api, urls)
     gf.use_client(wa)
     return api
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: gf.create_invoice(9, "25.00", "MembershipRenewal"),
+        lambda: gf.create_payment_for_contact_id(9, "25.00", 7),
+    ],
+)
+def test_money_call_options_are_keyword_only(call):
+    api = client()
+    with pytest.raises(TypeError):
+        call()
+    assert api.calls == []
 
 
 def test_invoice_and_payment_calls():
