@@ -1,200 +1,116 @@
-r"""
-This module provides set of classes for working with WildApricot public API v2.
-Public API documentation can be found here: http://help.wildapricot.com/display/DOC/API+Version+2
+"""Wild Apricot public API v2 client (adapted from Wild Apricot's ApiSamples), using requests.
 
-Example:
+Example::
+
     api = WaApi.WaApiClient()
-    api.authenticate_with_contact_credentials("admin@youraccount.com", "your_password")
-    accounts = api.execute_request("/v2/accounts")
-    for account in accounts:
-        print(account.PrimaryDomainName)
+    api.authenticate_with_apikey(settings.wa_api_key())
+    accounts = api.execute_request("/v2.2/Accounts")
 """
 
-__author__ = 'dsmirnov@wildapricot.com'
-
-import sys
-import datetime
-import urllib.request
-import urllib.response
-import urllib.error
-import urllib.parse
-import json
 import base64
+import json
+import logging
+from datetime import UTC, datetime, timedelta
 
+import requests
 
-class WaApiClient(object):
-    """Wild apricot API client."""
-    auth_endpoint = "https://oauth.wildapricot.org/auth/token"
-    api_endpoint = "https://api.wildapricot.org"
-    _token = None
-    client_id = None
-    client_secret = None
-
-    def __init__(self, client_id, client_secret):
-        self.client_id = client_id
-        self.client_secret = client_secret
-
-    def authenticate_with_apikey(self, api_key, scope=None):
-        """perform authentication by api key and store result for execute_request method
-
-        api_key -- secret api key from account settings
-        scope -- optional scope of authentication request. If None full list of API scopes will be used.
-        """
-        scope = "auto" if scope is None else scope
-        data = {
-            "grant_type": "client_credentials",
-            "scope": scope
-        }
-        encoded_data = urllib.parse.urlencode(data).encode()
-        request = urllib.request.Request(self.auth_endpoint, encoded_data, method="POST")
-        request.add_header("ContentType", "application/x-www-form-urlencoded")
-        request.add_header("Authorization", 'Basic ' + base64.standard_b64encode(('APIKEY:' + api_key).encode()).decode())
-        response = urllib.request.urlopen(request)
-        #Printout=True
-        Printout=False
-        self._token = WaApiClient._parse_response(response, Printout)
-        self._token.retrieved_at = datetime.datetime.now()
-
-    def authenticate_with_contact_credentials(self, username, password, scope=None):
-        """perform authentication by contact credentials and store result for execute_request method
-
-        username -- typically a contact email
-        password -- contact password
-        scope -- optional scope of authentication request. If None full list of API scopes will be used.
-        """
-        scope = "auto" if scope is None else scope
-        data = {
-            "grant_type": "password",
-            "username": username,
-            "password": password,
-            "scope": scope
-        }
-        encoded_data = urllib.parse.urlencode(data).encode()
-        request = urllib.request.Request(self.auth_endpoint, encoded_data, method="POST")
-        request.add_header("ContentType", "application/x-www-form-urlencoded")
-        auth_header = base64.standard_b64encode((self.client_id + ':' + self.client_secret).encode()).decode()
-        request.add_header("Authorization", 'Basic ' + auth_header)
-        response = urllib.request.urlopen(request)
-        self._token = WaApiClient._parse_response(response)
-        self._token.retrieved_at = datetime.datetime.now()
-
-    def execute_request(self, api_url, api_request_object=None, method=None, Printout=False, Test=False):
-        """
-        perform api request and return result as an instance of ApiObject or list of ApiObjects
-
-        api_url -- absolute or relative api resource url
-        api_request_object -- any json serializable object to send to API
-        method -- HTTP method of api request. Default: GET if api_request_object is None else POST
-        """
-        if self._token is None:
-            raise ApiException("Access token is not abtained. "
-                               "Call authenticate_with_apikey or authenticate_with_contact_credentials first.")
-
-        if not api_url.startswith("http"):
-            api_url = self.api_endpoint + api_url
-
-        if method is None:
-            if api_request_object is None:
-                method = "GET"
-            else:
-                method = "POST"
-
-        request = urllib.request.Request(api_url, method=method)
-        if api_request_object is not None:
-            request.data = json.dumps(api_request_object, cls=_ApiObjectEncoder).encode()
-
-        request.add_header("Content-Type", "application/json")
-        request.add_header("Accept", "application/json")
-        request.add_header("Authorization", "Bearer " + self._get_access_token())
-
-        if (Printout == True):
-                print(request.data)
-        if (Test == True):
-                print(repr(request.full_url))
-        if (Test == False):
-                try:
-                        response = urllib.request.urlopen(request)
-                        return WaApiClient._parse_response(response, Printout)
-                except urllib.error.HTTPError as httpErr:
-                        if httpErr.code == 400:
-                                raise ApiException(httpErr.read())
-                        else:
-                                raise
-
-    def _get_access_token(self):
-        expires_at = self._token.retrieved_at + datetime.timedelta(seconds=self._token.expires_in - 100)
-        if datetime.datetime.now() > expires_at:
-            self._refresh_auth_token()
-        return self._token.access_token
-
-    def _refresh_auth_token(self):
-        print("Refreshing Auth Token, WaApi", file=sys.stderr)
-        data = {
-            "grant_type": "refresh_token",
-            "refresh_token": self._token.refresh_token
-        }
-        encoded_data = urllib.parse.urlencode(data).encode()
-        request = urllib.request.Request(self.auth_endpoint, encoded_data, method="POST")
-        request.add_header("ContentType", "application/x-www-form-urlencoded")
-        auth_header = base64.standard_b64encode((self.client_id + ':' + self.client_secret).encode()).decode()
-        request.add_header("Authorization", 'Basic ' + auth_header)
-        response = urllib.request.urlopen(request)
-        self._token = WaApiClient._parse_response(response)
-        self._token.retrieved_at = datetime.datetime.now()
-
-    @staticmethod
-    def _parse_response(http_response, Printout=False):
-        decoded = json.loads(http_response.read().decode())
-        if (Printout == True):
-                print("Decoded")
-                print(decoded)
-                print("End Decoded")
-        if isinstance(decoded, list):
-            result = []
-            for item in decoded:
-                result.append(ApiObject(item))
-            return result
-        elif isinstance(decoded, dict):
-            return ApiObject(decoded)
-        else:
-            return None
+log = logging.getLogger(__name__)
+TIMEOUT = 60
 
 
 class ApiException(Exception):
     def __init__(self, value):
+        super().__init__(value)
         self.value = value
 
     def __str__(self):
         return repr(self.value)
 
 
-class ApiObject(object):
-    """Represent any api call input or output object"""
+class ApiObject:
+    """Represent any api call input or output object (attribute access to JSON fields)."""
 
     def __init__(self, state):
-        self.__dict__ = state
-        for key, value in vars(self).items():
-            if isinstance(value, dict):
-                self.__dict__[key] = ApiObject(value)
-            elif isinstance(value, list):
-                new_list = []
-                for list_item in value:
-                    if isinstance(list_item, dict):
-                        new_list.append(ApiObject(list_item))
-                    else:
-                        new_list.append(list_item)
-                self.__dict__[key] = new_list
+        self.__dict__ = {key: _wrap(value) for key, value in state.items()}
 
     def __str__(self):
-        return json.dumps(self.__dict__)
+        return json.dumps(self.__dict__, cls=_ApiObjectEncoder)
 
     def __repr__(self):
-        return json.dumps(self.__dict__)
+        return str(self)
+
+
+def _wrap(value):
+    if isinstance(value, dict):
+        return ApiObject(value)
+    if isinstance(value, list):
+        return [_wrap(item) for item in value]
+    return value
 
 
 class _ApiObjectEncoder(json.JSONEncoder):
-    def default(self, obj):
-        if isinstance(obj, ApiObject):
-            return obj.__dict__
-        # Let the base class default method raise the TypeError
-        return json.JSONEncoder.default(self, obj)
+    def default(self, o):
+        if isinstance(o, ApiObject):
+            return o.__dict__
+        return super().default(o)
+
+
+class WaApiClient:
+    """Wild apricot API client."""
+
+    auth_endpoint = "https://oauth.wildapricot.org/auth/token"
+    api_endpoint = "https://api.wildapricot.org"
+
+    def __init__(self, client_id=None, client_secret=None, session=None):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.session = session or requests.Session()
+        self._token = None
+        self._api_key = None
+
+    def _request_token(self, data, auth_user, auth_secret):
+        basic = base64.standard_b64encode(f"{auth_user}:{auth_secret}".encode()).decode()
+        response = self.session.post(self.auth_endpoint, data=data, timeout=TIMEOUT,
+                                     headers={"Authorization": "Basic " + basic,
+                                              "Content-Type": "application/x-www-form-urlencoded"})
+        response.raise_for_status()
+        token = _wrap(response.json())
+        token.retrieved_at = datetime.now(UTC)
+        return token
+
+    def authenticate_with_apikey(self, api_key, scope=None):
+        """Authenticate with the account's API key; the token is used by execute_request."""
+        self._api_key = api_key
+        self._token = self._request_token({"grant_type": "client_credentials", "scope": scope or "auto"},
+                                          "APIKEY", api_key)
+
+    def execute_request(self, api_url, api_request_object=None, method=None, log_body=False, dry_run=False):
+        """Perform an API request and return ApiObject(s).
+
+        ``log_body`` logs the request body; ``dry_run`` only logs the request and sends nothing.
+        """
+        if self._token is None:
+            raise ApiException("Access token is not obtained. Call authenticate_with_apikey first.")
+        if not api_url.startswith("https://"):
+            api_url = self.api_endpoint + api_url
+        method = method or ("GET" if api_request_object is None else "POST")
+        body = None if api_request_object is None else json.dumps(api_request_object, cls=_ApiObjectEncoder)
+        if log_body:
+            log.info("%s %s %s", method, api_url, body)
+        if dry_run:
+            log.info("Test mode, not sending %s %s", method, api_url)
+            return None
+        response = self.session.request(method, api_url, data=body, timeout=TIMEOUT, headers={
+            "Content-Type": "application/json", "Accept": "application/json",
+            "Authorization": "Bearer " + self._get_access_token()})
+        if response.status_code == 400:
+            raise ApiException(response.text)
+        response.raise_for_status()
+        return _wrap(response.json()) if response.content else None
+
+    def _get_access_token(self):
+        expires_at = self._token.retrieved_at + timedelta(seconds=self._token.expires_in - 100)
+        if datetime.now(UTC) > expires_at:
+            log.info("Refreshing Wild Apricot token")
+            self.authenticate_with_apikey(self._api_key)
+        return self._token.access_token

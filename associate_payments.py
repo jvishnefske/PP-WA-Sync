@@ -1,243 +1,218 @@
-"""associate_payments.py: Uses the database created by get_links.py. Runs through each entry and searches for 
-                          profiles with payments within the past X days. If payments are found and the associated
-                          WA user has an open membership invoice for that amount, a payment will be created in WA
-                          and associated to that invoice. Processed payments are recorded in the SQLite database
-                          to prevent duplication."""
+"""associate_payments.py: for every active recurring profile in the database, look at PayPal
+transactions from the last few days. When a transaction pays an open membership invoice of
+the linked Wild Apricot contact, create the payment in Wild Apricot, allocate it to the
+invoice and move the renewal date. Processed transactions are recorded so they are never
+applied twice.
 
+Runs unattended by default (systemd timer): anything that needs a person's decision is
+logged and left for the next interactive run (``--interactive``).
+"""
 
+import argparse
+import logging
+import sys
 import time
-from datetime import datetime, timedelta
-from math import fabs
-import requests
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
-from paypalfunctions import get_billingAgreement_by_ID, get_transactions_by_BillingAgreement_ID
-import paypalrestsdk
-
-import generalfunctions as gf
 import database as db
+import generalfunctions as gf
+import paypalfunctions as pp
+import settings
+from parsing import wa_date_to_datetime
+from paypal_client import PayPalError
 
-test_mode = False
-# test_mode = True
-days = 16
+log = logging.getLogger("associate_payments")
 
-start_date = (datetime.today()-timedelta(days=days)).date()
-end_date = datetime.today().date()
-print(start_date, end_date)
+MEMBERSHIP_ORDER_TYPES = ("MembershipApplication", "MembershipRenewal")
+INVOICE_WINDOW_DAYS = 15
+RENEWAL_TOLERANCE_DAYS = 3
+PAYPAL_RETRIES = 5
 
-result = db.session.query(db.Link).filter_by(ended=False)
-active = result.count()
 
-if(test_mode):
-    print("Script is running in test mode, so no changes will be made.")
+@dataclass
+class Context:
+    session: object
+    wa: object = gf
+    paypal: object = pp
+    tender_id: int = 506396
+    test_mode: bool = False
+    test_contact_id: int | None = None
+    approve: object = None  # callable(str) -> bool, None means unattended
+    now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    sleep: object = time.sleep
+    days: int = 16
 
-def CheckInvoices(contact_id, value, transaction_date):
-    invoices = gf.get_invoices_by_contact_id(contact_id, unpaidOnly=True)
-    # invoices = gf.get_invoices_by_contact_id(contact_id, unpaidOnly=True)
-    invoice_to_pay = None
-    for invoice in invoices.Invoices:
-        # for item in invoice.__dict__:
-        #     print(item)
-        # print(invoice.__dict__)
-        if invoice.Value == float(value):
-            invoice_date = datetime.strptime(invoice.CreatedDate, '%Y-%m-%dT%H:%M:%S')
-            # print(transaction_date.date(), invoice_date.date())
-            if abs((transaction_date.date() - invoice_date.date()).days) <= 15:
-                # invoice = gf.get_invoice(invoice.Id)
-                # print("####################")
-                # print(invoice.OrderType)
-                if invoice.OrderType == 'MembershipApplication' or invoice.OrderType == 'MembershipRenewal':
-                    invoice_to_pay = invoice
-                    return invoice
 
-    print("Couldn't find invoice to pay!")
+def as_utc(value):
+    """Wild Apricot/PayPal timestamps; naive ones are taken as UTC."""
+    parsed = wa_date_to_datetime(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def to_decimal(value):
+    try:
+        return Decimal(str(value))
+    except InvalidOperation:
+        return None
+
+
+def find_invoice(wa, contact_id, value, transaction_date):
+    """Open membership invoice for ``value`` created within 15 days of the payment, or None."""
+    amount = to_decimal(value)
+    invoices = getattr(wa.get_invoices_by_contact_id(contact_id, unpaid_only=True), "Invoices", None) or []
+    for invoice in invoices:
+        if to_decimal(invoice.Value) != amount or invoice.OrderType not in MEMBERSHIP_ORDER_TYPES:
+            continue
+        if abs((transaction_date.date() - as_utc(invoice.CreatedDate).date()).days) <= INVOICE_WINDOW_DAYS:
+            return invoice
     return None
-    
 
-#TODO: Handle API connection issues: TimeoutError, 
 
-count = 0
-for row in result:
-    # print(row)
-    while True:
-        try: 
-            agreement = get_billingAgreement_by_ID(row.recurring_id)
-            break
-        except requests.exceptions.ConnectionError:
-            print("Connection Error!")
-            pass
+def renewal_due(wa_user):
+    """``(renewal datetime or None, field present?)`` from the contact's RenewalDue field."""
+    for item in getattr(wa_user, "FieldValues", None) or []:
+        if item.SystemCode == "RenewalDue":
+            return (as_utc(item.Value) if item.Value else None), True
+    return None, False
 
-    # print(agreement)
-    if agreement.state !="Active":
-        # Mark the profile as ended in the local database so we can ignore it in the future
-        active -= 1
-        # print("INACTIVE AGREEMENT!!!")
-        row.ended = True
-        db.session.add(row)
-        db.session.commit()
-    else:
-        # Get recent transactions for the active payment profile
-        got_transactions = False
-        while not got_transactions:
-            try:
-                transactions = get_transactions_by_BillingAgreement_ID(row.recurring_id, start_date=start_date, end_date=end_date, debug=False)
-                got_transactions = True
-            except (requests.exceptions.ConnectionError, paypalrestsdk.exceptions.ServerError):
-                print("Connection or Server Error!")
-                time.sleep(10)
-                pass
-            
-        # print(transactions)
-        # transactions = get_transactions_by_BillingAgreement_ID(row.recurring_id)
+
+def same_day_payment_exists(wa, contact_id, value, transaction_date):
+    amount = to_decimal(value)
+    result = wa.get_payments_by_contact_id(contact_id, transaction_date - timedelta(days=1),
+                                           transaction_date + timedelta(days=1))
+    for payment in getattr(result, "Payments", None) or []:
+        if to_decimal(payment.Value) == amount and as_utc(payment.DocumentDate).date() == transaction_date.date():
+            return True
+    return False
+
+
+def retry(ctx, func, *args):
+    for attempt in range(1, PAYPAL_RETRIES + 1):
         try:
-            for transaction in transactions['agreement_transaction_list']:
-                # print(transaction)
-                transaction_date = datetime.strptime(transaction.time_stamp, '%Y-%m-%dT%H:%M:%SZ')
-                
-                if(db.session.query(db.Payment).get(transaction.transaction_id)):
-                    print("Skipping previously processed payment")
-                elif(transaction.status == 'Created' and not float(transaction.amount.value)):
-                    print("Skipping profile creation transaction")
-                else:    
-                    print(count,'------',row.recurring_id, row.wa_id)
-                    print(row)
-                    contact_id = 38657966 if test_mode else row.wa_id
-                    # contact_id = contact_id
+            return func(*args)
+        except PayPalError:
+            if attempt == PAYPAL_RETRIES:
+                raise
+            log.warning("PayPal request failed (attempt %d); retrying", attempt)
+            ctx.sleep(10 * attempt)
+    return None
 
-                    result = gf.get_payments_by_contact_id(contact_id, transaction_date-timedelta(days=1), transaction_date+timedelta(days=1))
-                    # result = gf.get_payments_by_contact_id(contact_id)
-                    wa_payment = None
-                    try:
-                        if(result.Payments):
-                            for payment in result.Payments:
-                                # for thing in payment.__dict__:
-                                #     print(thing)
-                                # print('>>>')
-                                print(payment.Id, payment.Value, transaction.amount.value)
-                                print(fabs(payment.Value - float(transaction.amount.value)), payment.Comment)
-                                if(fabs(payment.Value - float(transaction.amount.value)) <0.01):
-                                    payment_date = gf.WADateToDateTime(payment.DocumentDate)
-                                    print(payment_date.date(), transaction_date.date())
-                                    if(payment_date.date() == transaction_date.date()):
-                                        print("Payment found in Wild Apricot?")
-                                        # wa_payment = payment
-                                    else:
-                                        print("Payment MAYBE found in Wild Apricot?")
-                    except AttributeError as err:
-                        print(">>>ERROR!", err)
-                        pass
-                    
-                    wa_user = gf.get_contact_by_id(contact_id)
-                    renewal_date = None
-                    invoice_to_pay = None
-                    new_renewal_date = datetime.strptime(agreement.agreement_details.next_billing_date, "%Y-%m-%dT%H:%M:%SZ")
-                    res = CheckInvoices(contact_id, transaction.amount.value, transaction_date)
-                    auto_update = True
 
-                    if not res:
-                        auto_update = False
+def ask(ctx, question):
+    return bool(ctx.approve and ctx.approve(question))
 
-                    for field in wa_user.FieldValues:
-                        if field.SystemCode == "RenewalDue":
-                            if field.Value:
-                                renewal_date = datetime.strptime(field.Value, '%Y-%m-%dT%H:%M:%S')
-                            else:
-                                renewal_date = None
-                                auto_update = False
 
-                    if renewal_date:
-                        if renewal_date > new_renewal_date + timedelta(days=7):
-                            print("Current renewal date is further in the future than the next PP payment!")
-                            print(wa_user.FirstName, wa_user.LastName)
-                    else:
-                        print("No renewal date!")
-                        # continue
+def process_transaction(ctx, link, agreement, transaction):
+    """Handle one PayPal transaction; returns a short outcome string."""
+    transaction_id = transaction["transaction_id"]
+    value = transaction.get("amount", {}).get("value", "0")
+    if ctx.session.get(db.Payment, transaction_id):
+        return "already processed"
+    if transaction.get("status") == "Created" and not to_decimal(value):
+        return "profile creation"
 
-                    if not wa_payment:
-                        pass
-                        # print("Could not find payment in Wild Apricot!")
-                    else:
-                        print("Payment already exists in WA!")
-                        continue
+    transaction_date = as_utc(transaction["time_stamp"])
+    contact_id = ctx.test_contact_id if ctx.test_mode else link.wa_id
+    wa_user = ctx.wa.get_contact_by_id(contact_id)
+    new_renewal = as_utc(agreement["agreement_details"]["next_billing_date"])
+    invoice = find_invoice(ctx.wa, contact_id, value, transaction_date)
+    renewal, has_renewal_field = renewal_due(wa_user)
 
-                    if wa_user.Status == "PendingRenewal":
-                        print("PENDING!")
-                    else:
-                        auto_update = False
-                        print(wa_user.Status)
-                    
-                    update = False
-                    if not test_mode and not auto_update:
-                    # if not test_mode and not auto_update:
-                        print("\nManual approval required!")
-                        print("-------------------------------------")
-                        print(f"Status:\t\t\t{wa_user.Status}")
-                        print(f"Renewal Date:\t\t{renewal_date}")
-                        print(f"New Renewal Date:\t{new_renewal_date}")
-                        print(f"Renewal Invoice:\t{res.Id if res else 'Not Found!'}")
-                        print("-------------------------------------")
+    auto = invoice is not None and wa_user.Status == "PendingRenewal" and not (has_renewal_field and not renewal)
+    if same_day_payment_exists(ctx.wa, contact_id, value, transaction_date):
+        log.warning("Contact %s already has a %s payment on %s; needs review", contact_id, value,
+                    transaction_date.date())
+        auto = False
+    summary = (f"Modify user {wa_user.FirstName} {wa_user.LastName} ({contact_id}): status {wa_user.Status}, "
+               f"renewal {renewal}, new renewal {new_renewal}, invoice {invoice.Id if invoice else 'not found'}?")
+    if ctx.test_mode:
+        return f"test mode: would {'apply' if auto else 'ask about'} {transaction_id}"
+    approved = auto or ask(ctx, summary)
+    if not approved:
+        log.info("Manual approval required for PayPal transaction %s: %s", transaction_id, summary)
+        return "needs approval"
 
-                        while True:
-                            response = input(f"Modify user {wa_user.FirstName} {wa_user.LastName} : {contact_id} ?")
-                            if response.lower().strip() == 'y':
-                                update = True
-                                break
-                            elif response.lower().strip() == 'n':
-                                break
+    if invoice is None:
+        level = getattr(getattr(wa_user, "MembershipLevel", None), "Name", None)
+        if not renewal or level == "Non-Member":
+            log.warning("Contact %s has no active membership; fix it in Wild Apricot and re-run", contact_id)
+            return "no active membership"
+        if abs((renewal - new_renewal).days) > RENEWAL_TOLERANCE_DAYS:
+            ctx.wa.create_invoice(contact_id, value, order_type="MembershipRenewal",
+                                  internal_memo="Generated by python script", document_date=transaction_date.date(),
+                                  notes=f"Membership renewal. Level: {level}. Renew to {new_renewal.date()}")
+            invoice = find_invoice(ctx.wa, contact_id, value, transaction_date)
+    if invoice is None and not ask(ctx, f"Create payment {transaction_id} for {contact_id} without an invoice?"):
+        log.info("No invoice for PayPal transaction %s; left for review", transaction_id)
+        return "no invoice"
 
-                    if res:
-                        invoice_to_pay = res
-                    else:
-                        if not test_mode and (update or auto_update):
-                            if not renewal_date or wa_user.MembershipLevel.Name == "Non-Member":
-                                input("No active membership! Manual intervention required\n"
-                                      "Fix membership status and re-run.")
-                            elif (abs((renewal_date - new_renewal_date).days) > 3):
-                                print(f"Creating invoice...")
-                                notes = f"Membership renewal. Level: {wa_user.MembershipLevel.Name}. Renew to {new_renewal_date}"
-                                internal_notes = "Generated by python script"
-                                gf.create_invoice(contact_id=contact_id, value=transaction.amount.value, created_by_id=None, 
-                                            DocumentNumber = None, OrderType = 'MembershipRenewal', InternalMemo = internal_notes, 
-                                            PublicMemo = '', Notes = notes, document_date=transaction_date )
-                            else:
-                                print("!!Not creating invoice, membership is already current!!")
+    payment = ctx.wa.create_payment_for_contact_id(contact_id, amount=value, tender_id=ctx.tender_id,
+                                                   comment=f"PayPal_Transaction_ID: {transaction_id}",
+                                                   pay_date=transaction_date)
+    if invoice is not None:
+        ctx.wa.assign_payment_to_invoice(payment.Id, invoice.Id, value)
+        ctx.wa.set_member_renewal_date(contact_id, new_renewal, "Active")
+    ctx.session.add(db.Payment(pp_transaction_id=transaction_id, wa_payment_id=str(payment.Id)))
+    ctx.session.commit()
+    log.info("Created WA payment %s from PayPal transaction %s%s", payment.Id, transaction_id,
+             f" for invoice {invoice.Id}" if invoice is not None else "")
+    return "applied"
 
-                    res = CheckInvoices(contact_id, transaction.amount.value, transaction_date)
-                    
-                    if res:
-                        invoice_to_pay = res
-                    else:
-                        print("Failed to create invoice!")
-                        # continue
 
-                    if invoice_to_pay:
-                        print(f"Identified PP transaction {transaction.transaction_id} which should apply to WA invoice {invoice_to_pay.Id}")
-                    # else:                        
-                        # wa_level = gf.get_membership_level(wa_user.MembershipLevel.Id)
-                        # new_renewal_date = datetime.strptime(agreement.agreement_details.next_billing_date, "%Y-%m-%dT%H:%M:%SZ").date()
-                    else:
-                        print("Creating payment without an invoice. This is likely due to a double payment. Please double check this transaction.")
-                        input("Press [Enter] to continue.")
+def process_link(ctx, link):
+    agreement = retry(ctx, ctx.paypal.get_billing_agreement, link.recurring_id)
+    if not agreement or agreement.get("state") != "Active":
+        # Ended or unknown profiles are remembered so they are skipped from now on.
+        link.ended = True
+        ctx.session.commit()
+        return ["ended"]
+    start = (ctx.now - timedelta(days=ctx.days)).date()
+    transactions = retry(ctx, ctx.paypal.get_agreement_transactions, link.recurring_id, start, ctx.now.date()) or {}
+    return [process_transaction(ctx, link, agreement, t) for t in transactions.get("agreement_transaction_list", [])]
 
-                    if not test_mode and (update or auto_update):
-                        wa_payment = gf.create_payment_for_contact_id(contact_id, amount=transaction.amount.value, 
-                            tenderId=506396, comment="PayPal_Transaction_ID: %s" % transaction.transaction_id,
-                            paydate=transaction_date)
-                        print(wa_payment.Id)
-                        if invoice_to_pay:
-                            print(invoice_to_pay.Id)
-                            result = gf.assign_payment_to_invoice(wa_payment.Id, invoice_to_pay.Id, transaction.amount.value)
-                            gf.set_member_renewal_date(contact_id, new_renewal_date, "Active")
-                            print(f"Created WA payment {wa_payment.Id} from PP transaction {transaction.transaction_id} and applied it to WA invoice {invoice_to_pay.Id}")
-                        else:
-                            print(f"Created WA payment {wa_payment.Id} from PP transaction {transaction.transaction_id}")
-                        new_payment = db.Payment(pp_transaction_id=transaction.transaction_id, wa_payment_id=wa_payment.Id)
-                        db.session.add(new_payment)
-                        db.session.commit()
-                    
-                    print()
-        except KeyError:
-            print('KeyError')
 
-    count += 1
+def run(ctx):
+    outcomes = {}
+    for link in ctx.session.query(db.Link).filter_by(ended=False).all():
+        for outcome in process_link(ctx, link):
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    log.info("Done: %s", outcomes)
+    return outcomes
 
-print(active)
+
+def prompt(question):
+    while True:
+        answer = input(f"{question} [y/n] ").strip().lower()
+        if answer in ("y", "n"):
+            return answer == "y"
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--interactive", action=argparse.BooleanOptionalAction, default=None,
+                        help="ask before changes that need a decision (default: only on a terminal)")
+    parser.add_argument("--days", type=int, default=None, help="days of PayPal history to examine")
+    return parser.parse_args(argv)
+
+
+def build_context(args, session):
+    interactive = sys.stdin.isatty() if args.interactive is None else args.interactive
+    test_mode = settings.test_mode()
+    test_contact = settings.int_setting("PPWA_TEST_CONTACT_ID", 0) or None
+    if test_mode and test_contact is None:
+        raise settings.SettingsError("PPWA_TEST_MODE needs PPWA_TEST_CONTACT_ID")
+    return Context(session=session, tender_id=settings.int_setting("PPWA_TENDER_ID", 506396), test_mode=test_mode,
+                   test_contact_id=test_contact, approve=prompt if interactive else None,
+                   days=args.days or settings.int_setting("PPWA_LOOKBACK_DAYS", 16))
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    run(build_context(parse_args(argv), db.open_session()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

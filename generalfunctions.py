@@ -1,448 +1,216 @@
-# -*- coding: utf-8 -*-
+"""Wild Apricot helpers used by the sync scripts (contacts, invoices, payments, audit log)."""
 
 import logging
-import json
-import urllib.parse
-from datetime import date, datetime, timedelta
-import pytz
-import time
-#from WildApricotAPI import WaApiClient
-#from WaApi import WaApiClient
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
+
+import settings
 import WaApi
-#from dateutil import parser
-import sys
+from parsing import (
+    PAYMENT_MESSAGE,
+    PROFILE_CREATED_MESSAGE,
+    datetime_to_wa_date,
+    odata_string,
+    parse_audit_amount,
+    parse_paypal_date,
+)
 
-api = None
+log = logging.getLogger(__name__)
 
-
-def get_new_urls(): 
-	global contactsUrl, eventsUrl, eventRegUrl, paymentAllocationUrl, paymentsUrl, invoicesUrl, tendersURL, auditLogURL, contactFieldsURL, membershipLevelsURL
-	global api
-	api = WaApi.WaApiClient('a','b')
-	with open('wa-key', 'r') as keyFile:
-		wildApricotKey = keyFile.read()
-	api.authenticate_with_apikey(wildApricotKey) 
-	accounts = api.execute_request('/v2.2/Accounts')
-	account = accounts[0]
-	for res in account.Resources: 
-		# print (res)
-		if res.Name == 'Contacts':
-			contactsUrl = res.Url
-		if res.Name == 'Events':
-			eventsUrl = res.Url
-		if res.Name == 'Event registrations':
-			eventRegUrl = res.Url
-		if res.Name == 'Payment allocations':
-			paymentAllocationUrl = res.Url
-		if res.Name == 'Payments':
-			paymentsUrl = res.Url
-		if res.Name == 'Invoices':
-			invoicesUrl = res.Url
-		if res.Name == 'Tenders':
-			tendersURL = res.Url
-		if res.Name == 'Audit log items':
-			auditLogURL = res.Url
-		if res.Name == 'Contact fields':
-			contactFieldsURL = res.Url
-		if res.Name == 'Membership levels':
-			membershipLevelsURL = res.Url
-	
-	
-
-def check_urls():
-	if api is None:
-		get_new_urls()
-		
-		
-
-def assign_payment_to_invoice(payment_id, invoice_id, amount, debug = False):
-	check_urls()
-	if debug == True:
-		print ("Assigning payment_id: " + str(payment_id) +' to invoice_id: ' + str(invoice_id) + ' of amount: ' + str(amount))
-		
-	request_url = paymentsUrl +  str(payment_id) + '/AllocateInvoice'
-	api_request_object = { 'InvoiceId': invoice_id, 'Amount': amount}
-	print(request_url)
-	print(api_request_object)
-	return api.execute_request(request_url, api_request_object=api_request_object, Printout=True, Test=False, method="POST")
-
-def create_invoice(contact_id=0, value=0, created_by_id=0, DocumentNumber = '9999999', 
-				   OrderType = 'Undefined', InternalMemo = 'TESTING', PublicMemo = 'TESTING PUBLIC MEMO', 
-				   Notes = 'NOTE: TESTING IGNORE', document_date=None):
-	# Verified, requires full admin token, not read only
-	check_urls()
-	#TODO: WTF is this for, James?
-	# if DocumentNumber == '9999999':
-	# 	#TODO handle this better
-	# 	print("No Document Number Specified, Exiting")
-	# 	exit(1)
-	today = date.today()
-	if not document_date:
-		document_date = today.isoformat()
-	Contact = { 'Id' : contact_id }
-	OrderDetails = [{ 'Value' : value, 'OrderDetailType' : OrderType, 'Notes' : Notes }]
-	params = {
-		'Contact' : Contact,
-		'DocumentDate': document_date.isoformat(), 
-		'UpdatedDate': today.isoformat(), 
-		'CreatedBy' : created_by_id,
-		'UpdatedBy' : created_by_id,
-		'Value' : value,
-		# 'DocumentNumber' : DocumentNumber,
-		'OrderType' : OrderType,
-		'OrderDetails' : OrderDetails,
-		'Memo' : InternalMemo,
-		'PublicMemo' : PublicMemo
-		}
-	request_url = invoicesUrl 
-	api_request_object = params
-	return api.execute_request(request_url, api_request_object=api_request_object, Printout=True, Test=False, method="POST")
+RESOURCE_NAMES = {
+    "Contacts": "contacts",
+    "Events": "events",
+    "Event registrations": "event_registrations",
+    "Payment allocations": "payment_allocations",
+    "Payments": "payments",
+    "Invoices": "invoices",
+    "Tenders": "tenders",
+    "Audit log items": "audit_log",
+    "Contact fields": "contact_fields",
+    "Membership levels": "membership_levels",
+}
 
 
-def get_unsettled_invoice_payments():
-	check_urls()
-	print('Getting unsettled payments')
-	params = {'$top': '6000', '$async': 'false',  'unsettledOnly': 'true', 'PaymentType':'InvoicePayment'}
-	request_url = paymentsUrl  + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+class WildApricot:
+    """Authenticated client plus the account's resource URLs."""
+
+    def __init__(self, api, urls):
+        self.api = api
+        self.urls = urls
+
+    @classmethod
+    def connect(cls, api_key=None, api_factory=WaApi.WaApiClient):
+        api = api_factory()
+        api.authenticate_with_apikey(api_key or settings.wa_api_key())
+        account = api.execute_request("/v2.2/Accounts")[0]
+        urls = {RESOURCE_NAMES[res.Name]: res.Url.rstrip("/")
+                for res in account.Resources if res.Name in RESOURCE_NAMES}
+        return cls(api, urls)
+
+    def url(self, resource, *parts, **params):
+        url = "/".join([self.urls[resource], *(str(part) for part in parts)])
+        return f"{url}?{urlencode(params)}" if params else url
+
+    def get(self, resource, *parts, **params):
+        return self.api.execute_request(self.url(resource, *parts, **params))
+
+    def send(self, method, resource, *parts, body):
+        return self.api.execute_request(self.url(resource, *parts), api_request_object=body, method=method)
 
 
-def get_unsettled_payments():
-	check_urls()
-	print('Getting unsettled payments')
-	params = {'$top': '600', '$async': 'false',  'unsettledOnly': 'true'}
-	request_url = paymentsUrl  + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+_state = {"client": None}
+
+
+def wa():
+    """Module-level client, connected on first use (one connection per process)."""
+    if _state["client"] is None:
+        _state["client"] = WildApricot.connect()
+    return _state["client"]
+
+
+def use_client(client):
+    """Install a client (tests, or callers that connect themselves)."""
+    _state["client"] = client
+
+
+# Invoices and payments
+
+def assign_payment_to_invoice(payment_id, invoice_id, amount):
+    body = {"InvoiceId": invoice_id, "Amount": amount}
+    return wa().send("POST", "payments", payment_id, "AllocateInvoice", body=body)
+
+
+def create_invoice(contact_id, value, order_type="Undefined", internal_memo="", public_memo="", notes="",
+                   document_date=None, created_by_id=None):
+    """Create an invoice (needs a full-access API key)."""
+    today = datetime.now(UTC).date()
+    document_date = document_date or today
+    body = {
+        "Contact": {"Id": contact_id},
+        "DocumentDate": document_date.isoformat(),
+        "UpdatedDate": today.isoformat(),
+        "CreatedBy": created_by_id,
+        "UpdatedBy": created_by_id,
+        "Value": value,
+        "OrderType": order_type,
+        "OrderDetails": [{"Value": value, "OrderDetailType": order_type, "Notes": notes}],
+        "Memo": internal_memo,
+        "PublicMemo": public_memo,
+    }
+    return wa().send("POST", "invoices", body=body)
 
 
 def get_payments_by_contact_id(contact_id, start_date=None, end_date=None):
-	check_urls()
-
-	params = {}
-
-	params['ContactId'] = contact_id
-	if start_date:
-		start_date_str = start_date.strftime("%Y-%m-%dT%H:%M:%SZ")
-		params['StartDate'] = start_date_str
-	if end_date:
-		end_date_str = end_date.strftime("%Y-%m-%dT%H:%M:%SZ")
-		params['EndDate'] = end_date_str
-	
-	request_url = paymentsUrl + '?' + urllib.parse.urlencode(params)
-	# print(request_url)
-
-	return api.execute_request(request_url, Printout=False)
+    params = {"ContactId": contact_id}
+    if start_date:
+        params["StartDate"] = start_date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if end_date:
+        params["EndDate"] = end_date.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return wa().get("payments", **params)
 
 
-def get_invoice(invoice_id):
-	check_urls()
-	# print('Getting invoice')
-	request_url = invoicesUrl + '/' + str(invoice_id)
-	return api.execute_request(request_url, Printout=False)	
+def get_invoices_by_contact_id(contact_id, unpaid_only=False):
+    params = {"$top": "10", "$async": "false", "contactId": str(contact_id)}
+    if unpaid_only:
+        params["unpaidOnly"] = "true"
+    return wa().get("invoices", **params)
 
 
-def get_invoices_unpaid():
-	check_urls()
-	print('Getting unpaid invoices')
-	params = {'$top': '3', '$skip': '3', '$async': 'false', 'unpaidOnly': 'true' }#, 'contactId': str(WAID)}
-	request_url = invoicesUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+def create_payment_for_contact_id(contact_id, amount, tender_id=None, pay_type="Unknown", comment="",
+                                  pay_date=None):
+    body = {
+        "Contact": {"Id": contact_id},
+        "Value": amount,
+        "PaymentType": pay_type,
+        "Tender": {"Id": tender_id},
+        "DocumentDate": (pay_date or datetime.now(UTC)).isoformat(),
+        "Comment": comment,
+    }
+    return wa().send("POST", "payments", body=body)
 
 
-def get_invoices_by_contact_id(WAID, unpaidOnly = False, debug = False):
-	check_urls()
-	if debug:
-		print('Getting invoices for ID: ' + str(WAID))
-	if unpaidOnly == False:
-		params = {'$top': '10', '$async': 'false', 'contactId': str(WAID)}
-	else:
-		params = {'$top': '10', '$async': 'false', 'contactId': str(WAID), 'unpaidOnly': 'true' }
-	request_url = invoicesUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+# Contacts
+
+def get_contact_by_id(contact_id):
+    return wa().get("contacts", contact_id)
 
 
-def get_payment_allocation_by_payment_id(WAID, debug = False):
-	check_urls()
-	if debug:
-		print('Getting payments for ID: ' + str(WAID))
-	params = {'$top': '10', '$async': 'false', 'paymentId': str(WAID)}
-	request_url = paymentAllocationUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
-
-def get_payment_allocation_by_contact_id(WAID, debug = False):
-	check_urls()
-	if debug:
-		print('Getting payments for ID: ' + str(WAID))
-	params = {'$top': '10', '$async': 'false', 'contactId': str(WAID)}
-	request_url = paymentAllocationUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+def set_member_renewal_date(contact_id, renewal_date, status=None):
+    body = {"Id": contact_id, "FieldValues": [{"SystemCode": "RenewalDue", "Value": datetime_to_wa_date(renewal_date)}]}
+    if status:
+        body["Status"] = status
+    return wa().send("PUT", "contacts", contact_id, body=body)
 
 
-# def get_payments_by_contact_id(WAID, unsettledOnly=False, debug = False):
-# 	check_urls()
-# 	if debug:
-# 		print('Getting payments for ID: ' + str(WAID))
-# 	if unsettledOnly == True:
-# 		params = {'$top': '10', '$async': 'false', 'contactId': str(WAID), 'unsettledOnly': 'true'}
-# 	else:
-# 		params = {'$top': '10', '$async': 'false', 'contactId': str(WAID)}
-# 	request_url = paymentsUrl + '?' + urllib.parse.urlencode(params)
-# 	return api.execute_request(request_url, Printout=False)
-
-def get_audit_log_by_id(WAID,debug=False):
-	check_urls()
-	if debug:
-		print('Getting audit log  for ID: ' + str(WAID))
-	params = {'$top': '10', '$async': 'false',  'itemId': str(WAID)}
-	request_url = auditLogURL + '/' + str(WAID) + '?' + urllib.parse.urlencode(params)
-#	print(request_url)
-	return api.execute_request(request_url, Printout=debug)
-
-def get_audit_log(number=10, debug=False, startdate=None, enddate=None, skip=0):
-	check_urls()
-	if debug:
-		print('Getting Audit Log (ALL)')# for ID: ' + str(WAID))
-	params = {'$top': '10', '$async': 'false'} #, 'contactId': str(WAID)}
-	if startdate is None and enddate is None:
-		today = date.today()
-		threedays = timedelta(days=3000)
-		shortcutoff = date.today() - threedays
-		params = {'StartDate': shortcutoff.isoformat(),  'EndDate': today.isoformat(), '$async': 'false', '$top': number, '$skip': skip}
-	else:
-		params = {'StartDate': startdate.isoformat(),  'EndDate': enddate.isoformat(), '$async': 'false', '$top': number, '$skip': skip}
-	request_url = auditLogURL + '?' + urllib.parse.urlencode(params)
-	if debug:
-		print(request_url)
-	return api.execute_request(request_url, Printout=debug)
-
-def get_contact_and_subscription_ids(number = 10, debug=False, csv_out=False, skip=0):
-	output = []
-	audit=get_audit_log(number = number, debug=debug, skip=skip)
-	listing=audit.Items
-	for items in listing:
-		message = items.Message 
-		if debug:
-			print(message)
-		#Not discarding yet, but it looks like there shouldn't be any use for this, as it should include a payment. 
-		#if "PayPal Express Checkout subscription (recurring payment) created" in message:
-			##Trim first part of message
-			#paypal_subscription_id =  message.split("Subscription ID=",1)[1]
-			##Trim trailing '.' from ID
-			#paypal_subscription_id = paypal_subscription_id[:-1]
-			#wildapricot_payer_id = items.Contact.Id
-			#paypal_payer_fn = items.FirstName
-			#paypal_payer_ln = items.LastName
-			#paypal_payer_email = items.Email
-			#payment_date = items.Timestamp
-			##if debug or csv_out:
-			#if debug:
-				#print(str(paypal_payer_fn) + ',' + str(paypal_payer_ln) + ','+ str(paypal_payer_email) + ',' +str(wildapricot_payer_id) + ',' +str(paypal_subscription_id) )
-			#output.append({'email': paypal_payer_email, 'firstname': paypal_payer_fn, 'lastname' :paypal_payer_ln, 'wildapricot_contact_id': wildapricot_payer_id, 'paypal_subscription_id': paypal_subscription_id, 'value' : -1, 'auditlogid' : items.Id, 'payment_date': payment_date})
-		if "Payment received via PayPal Express Checkout. Amount " in message:
-			recurring_payment_id = None
-			amount = -1
-			if debug:
-				print('****')
-			paypal_amount = message.split("Amount $", 1)[1]
-			amount = float(paypal_amount[:-1])
-			if debug: 
-				print(amount)
-			audit_log = get_audit_log_by_id(items.Id, debug=debug)
-			audit_log_props = audit_log.Properties
-			if debug:
-				print('*****')
-			if 'recurring_payment_id' in vars(audit_log_props).keys():
-				recurring_payment_id = audit_log_props.recurring_payment_id
-			if 'PROFILEID' in vars(audit_log_props).keys():
-				recurring_payment_id = audit_log_props.PROFILEID
-			
-			if 'AMT' in vars(audit_log_props).keys():
-				amounts = audit_log_props.AMT
-				
-			if 'amount' in vars(audit_log_props).keys():
-				amounts = audit_log_props.amount
-			
-			pstcompdays = timedelta(hours=7)
-			
-			#Hate time formats
-			if 'LASTPAYMENTDATE'  in vars(audit_log_props).keys():
-				payment_date = audit_log_props.LASTPAYMENTDATE
-				payment_date=payment_date[:-4] #All PST
-				try: 
-					paymentdate_good = datetime.strptime(payment_date, '%H:%M:%S %b %d, %Y')
-					timezone = pytz.timezone('US/Pacific')
-					paymentdate_good = timezone.localize(paymentdate_good)
-				except ValueError as ex:
-					#Because they have to be annoying some are Zulu time
-					payment_date = audit_log_props.LASTPAYMENTDATE
-					#paymentdate_good = datetime.fromisoformat(payment_date)
-					paymentdate_good = datetime.strptime(payment_date, '%Y-%m-%dT%H:%M:%SZ')
-					timezone = pytz.timezone('UTC')
-					paymentdate_good = timezone.localize(paymentdate_good)
-				
-			if 'payment_date' in vars(audit_log_props).keys():
-				payment_date = audit_log_props.payment_date
-				payment_date=payment_date[:-4] #All PST
-				try: 
-					paymentdate_good = datetime.strptime(payment_date, '%H:%M:%S %b %d, %Y')
-					timezone = pytz.timezone('US/Pacific')
-					paymentdate_good = timezone.localize(paymentdate_good)
-				except ValueError as ex:
-					#Because they have to be annoying some are Zulu time
-					payment_date = audit_log_props.payment_date
-					paymentdate_good = datetime.strptime(payment_date, '%Y-%m-%dT%H:%M:%SZ')
-					timezone = pytz.timezone('UTC')
-					paymentdate_good = timezone.localize(paymentdate_good)
-			paymentdate = paymentdate_good.isoformat()
-			print(paymentdate)
-			
-			#For this we only care about the reoccurring payments
-			if recurring_payment_id is not None:
-				output.append({'email': audit_log.Email , 'firstname': audit_log.FirstName, 'lastname' : audit_log.LastName, 'wildapricot_contact_id': audit_log.Contact.Id, 'paypal_subscription_id': recurring_payment_id, 'amount' : amounts, 'auditlogid' : items.Id, 'paymentdate': paymentdate})
-	return output
-
-def get_contact_and_subscription_ids_2(number = 10, debug=False, skip=0):
-	created = {}
-	ended = {}
-	audit=get_audit_log(number = number, debug=debug, skip=skip)
-	listing=audit.Items
-	for items in listing:
-		message = items.Message
-		recurring_payment_id = None
-		# print(vars(items).keys()) 
-		print(items.Timestamp)
-		if debug:
-			print(message)
-		# if "PayPal Express Checkout subscription (recurring payment) ended" in message:
-		# 	audit_log = get_audit_log_by_id(items.Id, debug=debug)
-		# 	#TODO: audit logs before 2017 do not have any properties, but profile created/ended
-		# 	#      messages have the profile ID in the message, so that could be used instead
-		# 	audit_log_props = audit_log.Properties
-		# 	if 'recurring_payment_id' in vars(audit_log_props).keys():
-		# 		recurring_payment_id = audit_log_props.recurring_payment_id
-		# 	if 'PROFILEID' in vars(audit_log_props).keys():
-		# 		recurring_payment_id = audit_log_props.PROFILEID
-
-		# 	if recurring_payment_id:
-		# 		ended[recurring_payment_id] = audit_log.Contact.Id
-
-		if "PayPal Express Checkout subscription (recurring payment) created" in message or \
-				"Payment received via PayPal Express Checkout. Amount " in message:
-			audit_log = get_audit_log_by_id(items.Id, debug=debug)
-			audit_log_props = audit_log.Properties
-			if 'recurring_payment_id' in vars(audit_log_props).keys():
-				recurring_payment_id = audit_log_props.recurring_payment_id
-				# print(audit_log_props.recurring_payment_id)
-			if 'PROFILEID' in vars(audit_log_props).keys():
-				recurring_payment_id = audit_log_props.PROFILEID
-
-			if recurring_payment_id:
-				created[recurring_payment_id] = audit_log.Contact.Id	
-			return {"created":created,"ended":ended}
-
-def get_membership_level(level_id):
-	request_url = membershipLevelsURL + "/" + str(level_id)
-
-	return api.execute_request(request_url)
-
-def update_membership_level_by_id(WAID, LevelID, ReInvoice=False, debug = False):
-	check_urls()
-	params = {'contactId': str(WAID)}
-	#Contact = [{ 'FieldName': 'Renewal due', 'Value' : set_to_date.isoformat(), 'SystemCode': 'RenewalDue' }]
-	level = { 'Id' : LevelID } 
-	if ReInvoice == False:
-		updates = { 'Id' : WAID, 'MembershipLevel' : level , 'MembershipEnabled': 'true' } 
-	else:
-		updates = { 'Id' : WAID, 'MembershipLevel' : level , 'MembershipEnabled': 'true', 'RecreateInvoice': 'true'}
-		updates = { 'Id' : WAID, 'RecreateInvoice': 'true'}
-	request_url = contactsUrl  + str(WAID) #+   '?' + urllib.parse.urlencode(params)
-	api_request_object = updates
-	return api.execute_request(request_url, api_request_object=api_request_object, Printout=False, Test=False, method="PUT")
-
-def set_member_renewal_date(wa_id, renewal_date, status=None, debug = False):
-	# check_urls()
-	request_url = contactsUrl  + str(wa_id)
-
-	api_request_object = {
-		'Id': wa_id,
-		'FieldValues' : [
-			{
-			"SystemCode": "RenewalDue",
-			"Value": DateTimeToWADate(renewal_date)
-			}
-		]
-	}
-
-	if status:
-		api_request_object['Status'] = status
-	return api.execute_request(request_url, api_request_object=api_request_object, Printout=False, Test=False, method="PUT")
+def contact_filter(email, first_name=None, last_name=None):
+    """``$filter`` text for contacts whose e-mail contains ``email`` (and, optionally, by name)."""
+    clauses = [f"substringof('Email', {odata_string(email)})"]
+    if last_name is not None:
+        clauses.append(f"'LastName' eq {odata_string(last_name)}")
+    if first_name is not None:
+        clauses.append(f"'FirstName' eq {odata_string(first_name)}")
+    return " And ".join(clauses)
 
 
-
-def get_contact_by_id(WAID, debug = False):
-	check_urls()
-	if debug:
-		print('Getting contacts for ID: ' + str(WAID))
-	params = {'$top': '10', '$async': 'false', 'contactId': str(WAID)}
-	request_url = contactsUrl + '/' + str(WAID) +   '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False)
+def get_members_by_email_and_name(email, first_name, last_name):
+    return wa().get("contacts", **{"$filter": contact_filter(email, first_name, last_name), "$top": "20",
+                                   "$async": "false"}).Contacts
 
 
-def get_members_by_email_and_name(email, firstname, lastname, debug = False):
-	check_urls()
-	if debug:
-		print("Finding contact/member for email " + str(email) + ' and name F/L: ' + str(firstname) + ' ' + str(lastname))
-	params = {'$filter': 'substringof(\'Email\', \''+ email + '\') And \'LastName\' eq \'' + lastname  + '\'  And \'FirstName\' eq \'' + firstname +'\'', '$top': '20', '$async': 'false'}
-	request_url = contactsUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False).Contacts
+# Audit log
 
-def get_contact_by_email(email, debug = False):
-	check_urls()
-	if debug:
-		print("Finding contact/member for email " + str(email) + ' and name F/L: ' + str(firstname) + ' ' + str(lastname))
-	params = {'$filter': 'substringof(\'Email\', \''+ email + '\')', '$top': '20', '$async': 'false'}
-	request_url = contactsUrl + '?' + urllib.parse.urlencode(params)
-	return api.execute_request(request_url, Printout=False).Contacts
+def get_audit_log(number=10, skip=0, start_date=None, end_date=None):
+    end_date = end_date or datetime.now(UTC).date()
+    start_date = start_date or end_date - timedelta(days=3000)
+    return wa().get("audit_log", StartDate=start_date.isoformat(), EndDate=end_date.isoformat(), **{
+        "$async": "false", "$top": number, "$skip": skip})
 
-def create_payment_for_contact_id(contact_id, amount, tenderId=None, paytype='Unknown', comment= 'Auto-Generated-TEST', paydate=None, debug = False):
-	check_urls()
-	if debug:
-		print ('Creating payment for contact ID: ' + str(WAID) + ' of amount: ' + str(amount) + ' and type: ' + str(paytype))
-	if paydate is None:
-		paydate = datetime.today()
-	Contacts = { 'Id' : contact_id }
-	params = {
-		'Contact' : Contacts,
-		'Value' : amount, 
-		'PaymentType' : paytype,
-		'Tender': {'Id': tenderId},
-		'DocumentDate' : paydate.isoformat(),
-		'Comment': comment,
-		# 'Invoices': [{'Id':23071}],
-	}
-	request_url = paymentsUrl 
-	api_request_object = params
-	if debug:
-		print(request_url)
-		print(api_request_object)
-	return api.execute_request(request_url, api_request_object=api_request_object, Printout=False, Test=False, method="POST")
-		
 
-def WADateToDateTime(wa_date):
-	fixed_date = wa_date[0:22]+wa_date[23:]
-	try:
-		py_date = datetime.strptime(fixed_date, '%Y-%m-%dT%H:%M:%S%z')
-	except ValueError:
-		py_date = datetime.strptime(fixed_date, '%Y-%m-%dT%H:%M:%S')
+def get_audit_log_by_id(item_id):
+    return wa().get("audit_log", item_id)
 
-	return py_date
 
-def DateTimeToWADate(py_date):
-	try:
-		if not py_date.tzinfo==None:
-			utc = pytz.timezone("UTC")
-			py_date = py_date.astimezone(utc)
-	except AttributeError:
-		pass
+def profile_id_from_properties(properties):
+    values = vars(properties) if properties is not None else {}
+    return values.get("PROFILEID") or values.get("recurring_payment_id")
 
-	return py_date.strftime('%Y-%m-%dT%H:%M:%S')
+
+def payment_details(item):
+    """Payment row (profile, contact, amount, date) from a PayPal payment audit entry, or None."""
+    amount = parse_audit_amount(item.Message)
+    if amount is None:
+        return None
+    entry = get_audit_log_by_id(item.Id)
+    props = vars(entry.Properties) if getattr(entry, "Properties", None) is not None else {}
+    profile_id = props.get("PROFILEID") or props.get("recurring_payment_id")
+    if not profile_id:
+        return None
+    paid = parse_paypal_date(props.get("payment_date") or props.get("LASTPAYMENTDATE") or "")
+    return {"email": entry.Email, "firstname": entry.FirstName, "lastname": entry.LastName,
+            "wildapricot_contact_id": entry.Contact.Id, "paypal_subscription_id": profile_id,
+            "amount": props.get("amount") or props.get("AMT") or str(amount), "auditlogid": item.Id,
+            "paymentdate": paid.isoformat() if paid else None}
+
+
+def get_contact_and_subscription_ids(number=10, skip=0):
+    """Recurring PayPal payments found in one page of the audit log."""
+    rows = []
+    for item in get_audit_log(number=number, skip=skip).Items:
+        row = payment_details(item)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def get_profile_links(number=10, skip=0):
+    """``{"created": {profile_id: contact_id}, "ended": {}, "items": n}`` for one page of the audit log."""
+    created = {}
+    items = get_audit_log(number=number, skip=skip).Items
+    for item in items:
+        message = item.Message or ""
+        if PROFILE_CREATED_MESSAGE in message or PAYMENT_MESSAGE in message:
+            entry = get_audit_log_by_id(item.Id)
+            profile_id = profile_id_from_properties(getattr(entry, "Properties", None))
+            if profile_id:
+                created[profile_id] = entry.Contact.Id
+    return {"created": created, "ended": {}, "items": len(items)}

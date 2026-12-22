@@ -1,0 +1,17 @@
+.git
+.github
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.coverage
+tests
+fuzz
+deploy
+ci
+wildapricot_api
+wa-key
+database
+*.csv
+*.env
+.env*

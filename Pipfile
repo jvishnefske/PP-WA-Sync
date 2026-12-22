@@ -1,16 +1,19 @@
 [[source]]
-url = "https://pypi.python.org/simple"
-verify_ssl = true
 name = "pypi"
+url = "https://pypi.org/simple"
+verify_ssl = true
 
 [packages]
-pytz = "*"
-sqlalchemy = "*"
-paypalrestsdk = "*"
-python-dateutil = "*"
-debugpy = "*"
+requests = "~=2.34"
+sqlalchemy = "~=2.1"
+tzdata = "*"
 
 [dev-packages]
+bandit = "*"
+pip-audit = "*"
+pytest = "*"
+pytest-cov = "*"
+ruff = "*"
 
 [requires]
-python_version = "3"
+python_version = "3.12"

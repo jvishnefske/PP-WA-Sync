@@ -127,3 +127,11 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Local secrets and state (never commit)
+wa-key
+/database
+*.csv
+fuzz/work/
+fuzz/artifacts/
+.ruff_cache/
