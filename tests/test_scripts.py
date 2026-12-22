@@ -1,5 +1,6 @@
 import io
 import secrets
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -122,33 +123,33 @@ def test_existing_same_day_payment_needs_review(session):
     assert ap.run(context(session, wa, FakePayPal())) == {"needs approval": 1}
 
 
-def test_no_membership_and_no_invoice(session):
+def test_no_membership_and_no_invoice(session, new_session):
     wa = FakeWa(status="Active", invoices=[], renewal="", level="Non-Member")
     assert ap.run(context(session, wa, FakePayPal(), approve=lambda q: True)) == {"no active membership": 1}
     wa = FakeWa(status="Active", invoices=[], renewal="2024-02-14T00:00:00")
-    session2 = db.open_session("sqlite://")
+    session2 = new_session()
     answers = iter([True, False])
     assert ap.run(context(session2, wa, FakePayPal(), approve=lambda q: next(answers))) == {"no invoice": 1}
     assert wa.created_invoices == []
 
 
-def test_skips_creation_transactions_and_test_mode(session):
+def test_skips_creation_transactions_and_test_mode(session, new_session):
     paypal = FakePayPal(transactions=[{"transaction_id": "TX0", "status": "Created", "amount": {"value": "0.00"},
                                        "time_stamp": "2024-01-15T10:00:00Z"}])
     assert ap.run(context(session, FakeWa(), paypal)) == {"profile creation": 1}
-    session2 = db.open_session("sqlite://")
+    session2 = new_session()
     outcome = ap.run(context(session2, FakeWa(), FakePayPal(), test_mode=True, test_contact_id=7))
     assert outcome == {"test mode: would apply TX1": 1}
 
 
-def test_inactive_profile_is_marked_ended_and_paypal_retries(session):
+def test_inactive_profile_is_marked_ended_and_paypal_retries(session, new_session):
     ctx = context(session, FakeWa(), FakePayPal(state="Cancelled", failures=2))
     assert ap.run(ctx) == {"ended": 1}
     assert session.get(db.Link, "I-ONE").ended
-    failing = context(db.open_session("sqlite://"), FakeWa(), FakePayPal(failures=99))
+    failing = context(new_session(), FakeWa(), FakePayPal(failures=99))
     with pytest.raises(PayPalError):
         ap.run(failing)
-    session3 = db.open_session("sqlite://")
+    session3 = new_session()
     assert ap.run(context(session3, FakeWa(), FakePayPal(state=None))) == {"ended": 1}
 
 
@@ -167,7 +168,7 @@ def test_build_context_and_main(monkeypatch, session):
     answers = iter(["maybe", "Y"])
     monkeypatch.setattr("builtins.input", lambda _question: next(answers))
     assert ap.prompt("ok?") is True
-    monkeypatch.setattr(ap.db, "open_session", lambda: session)
+    monkeypatch.setattr(ap.db, "open_session", lambda: nullcontext(session))
     monkeypatch.setattr(ap, "run", lambda ctx: {})
     assert ap.main(["--no-interactive", "--days", "2"]) == 0
 
@@ -247,7 +248,7 @@ def test_subscription_ids_output_stays_in_data_dir(monkeypatch, tmp_path, name):
 
 
 def test_sync_exit_codes(monkeypatch, session):
-    monkeypatch.setattr(sync.db, "open_session", lambda: session)
+    monkeypatch.setattr(sync.db, "open_session", lambda: nullcontext(session))
     monkeypatch.setattr(sync.get_links, "run", lambda s: (0, 0))
     monkeypatch.setattr(sync.associate_payments, "build_context", lambda args, s: SimpleNamespace(args=args))
     monkeypatch.setattr(sync.associate_payments, "run", lambda ctx: {"applied": 2})

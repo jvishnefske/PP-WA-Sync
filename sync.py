@@ -12,10 +12,10 @@ import get_links
 
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    session = db.open_session()
-    get_links.run(session)
     args = associate_payments.parse_args(["--no-interactive", *(argv or [])])
-    outcomes = associate_payments.run(associate_payments.build_context(args, session))
+    with db.open_session() as session:
+        get_links.run(session)
+        outcomes = associate_payments.run(associate_payments.build_context(args, session))
     # A non-zero exit makes the systemd unit show that transactions are waiting for a person.
     return 0 if not outcomes.get("needs approval") and not outcomes.get("no active membership") else 3
 

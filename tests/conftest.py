@@ -1,3 +1,5 @@
+from contextlib import ExitStack
+
 import pytest
 
 import database as db
@@ -53,4 +55,12 @@ class FakeSession:
 
 @pytest.fixture
 def session():
-    return db.open_session("sqlite://")
+    with db.open_session("sqlite://") as opened:
+        yield opened
+
+
+@pytest.fixture
+def new_session():
+    """Factory for extra in-memory databases; every one is closed after the test."""
+    with ExitStack() as stack:
+        yield lambda: stack.enter_context(db.open_session("sqlite://"))

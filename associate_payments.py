@@ -238,7 +238,9 @@ def build_context(args, session):
 
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    run(build_context(parse_args(argv), db.open_session()))
+    args = parse_args(argv)
+    with db.open_session() as session:
+        run(build_context(args, session))
     return 0
 
 

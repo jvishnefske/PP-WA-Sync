@@ -78,7 +78,8 @@ def run(session, fetch=gf.get_profile_links, sleep=time.sleep):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    run(db.open_session())
+    with db.open_session() as session:
+        run(session)
     return 0
 
 

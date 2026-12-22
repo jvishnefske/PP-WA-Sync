@@ -1,5 +1,7 @@
 """Links between PayPal recurring profiles and Wild Apricot contacts, and processed payments."""
 
+from contextlib import contextmanager
+
 from sqlalchemy import Boolean, Integer, String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -42,8 +44,16 @@ class Payment(Base):
         return f"<Payment(pp_transaction_id={self.pp_transaction_id!r}, wa_payment_id={self.wa_payment_id!r})>"
 
 
+@contextmanager
 def open_session(url=None):
-    """Create the tables if needed and return a new session bound to ``url``."""
+    """Create the tables if needed and yield a session bound to ``url``.
+
+    The session is closed and the engine's connections released on exit, also after an error.
+    """
     engine = create_engine(url or settings.database_url())
-    Base.metadata.create_all(engine)
-    return sessionmaker(bind=engine)()
+    try:
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as session:
+            yield session
+    finally:
+        engine.dispose()
