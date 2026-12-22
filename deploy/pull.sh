@@ -29,7 +29,8 @@ log() {
 }
 
 verify() {
-    cosign verify --certificate-oidc-issuer "$ISSUER" --certificate-identity "$IDENTITY" "$1" >/dev/null
+    reference=$1
+    cosign verify --certificate-oidc-issuer "$ISSUER" --certificate-identity "$IDENTITY" "$reference" >/dev/null
 }
 
 for tool in cosign oras podman systemctl; do

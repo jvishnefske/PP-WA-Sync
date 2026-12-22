@@ -2,6 +2,7 @@
 the payments recorded in Wild Apricot, and offer to create the missing ones.
 
 ``paymentdate`` is ISO 8601 with a time zone, e.g. ``2021-01-01T00:00:01+06:00``.
+The CSV file is read from PPWA_DATA_DIR (default: the current directory).
 """
 
 import argparse
@@ -12,6 +13,7 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 import generalfunctions
+import settings
 from parsing import wa_date_to_datetime
 
 log = logging.getLogger("compare_payments")
@@ -61,9 +63,14 @@ def compare(rows, wa=generalfunctions, confirm=None):
 def main(argv=None):
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("csv_file", nargs="?", default="reoccuring_payments.csv")
+    parser.add_argument("csv_file", nargs="?", default="reoccuring_payments.csv",
+                        help="file name inside PPWA_DATA_DIR")
     args = parser.parse_args(argv)
-    with open(args.csv_file, newline="") as handle:
+    try:
+        csv_path = settings.data_file(args.csv_file)
+    except settings.SettingsError as err:
+        parser.error(str(err))
+    with open(csv_path, encoding="utf8", newline="") as handle:
         rows = read_rows(handle)
     unmatched = compare(rows, confirm=lambda q: input(f"{q} Press Y then Enter to create: ").strip() == "Y")
     if unmatched:

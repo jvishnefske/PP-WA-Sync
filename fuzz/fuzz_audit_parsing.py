@@ -38,7 +38,9 @@ def _amounts_after_marker(text):
 def check_amount(text):
     amount = parse_audit_amount(text)
     if amount is not None:
-        assert isinstance(amount, Decimal) and amount >= 0 and amount.as_tuple().exponent >= -2
+        assert isinstance(amount, Decimal)
+        assert amount >= 0
+        assert amount.as_tuple().exponent >= -2
         assert amount in _amounts_after_marker(text), (text, amount)
 
 
@@ -63,7 +65,8 @@ def check_wa_date(text):
 def check_quoting(text):
     literal = odata_string(text)
     body = literal[1:-1]
-    assert literal[0] == literal[-1] == "'" and body.replace("''", "").count("'") == 0
+    assert literal[0] == literal[-1] == "'"
+    assert body.replace("''", "").count("'") == 0
     assert body.replace("''", "'") == text
     if is_profile_id(text):
         assert not any(ch in text for ch in "/.%?#&\\ ")

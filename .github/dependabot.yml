@@ -21,7 +21,3 @@ updates:
     groups:
       docker:
         patterns: ["*"]
-  - package-ecosystem: gitsubmodule
-    directory: /
-    schedule:
-      interval: weekly

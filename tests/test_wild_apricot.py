@@ -50,10 +50,14 @@ def test_invoice_and_payment_calls():
     gf.get_payments_by_contact_id(9, datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 3, tzinfo=UTC))
     gf.get_contact_by_id(9)
     urls = [call[0] for call in api.calls]
-    assert urls[0] == "https://api/payments/3/AllocateInvoice" and api.calls[0][2] == "POST"
-    assert api.calls[1][1]["DocumentDate"] == "2024-01-02" and api.calls[1][1]["OrderType"] == "MembershipRenewal"
-    assert api.calls[2][1]["Tender"] == {"Id": 7} and api.calls[2][1]["PaymentType"] == "Unknown"
-    assert api.calls[3][1]["FieldValues"][0]["Value"] == "2024-02-01T06:00:00" and api.calls[3][2] == "PUT"
+    assert urls[0] == "https://api/payments/3/AllocateInvoice"
+    assert api.calls[0][2] == "POST"
+    assert api.calls[1][1]["DocumentDate"] == "2024-01-02"
+    assert api.calls[1][1]["OrderType"] == "MembershipRenewal"
+    assert api.calls[2][1]["Tender"] == {"Id": 7}
+    assert api.calls[2][1]["PaymentType"] == "Unknown"
+    assert api.calls[3][1]["FieldValues"][0]["Value"] == "2024-02-01T06:00:00"
+    assert api.calls[3][2] == "PUT"
     assert parse_qs(urlsplit(urls[4]).query)["unpaidOnly"] == ["true"]
     assert parse_qs(urlsplit(urls[5]).query)["StartDate"] == ["2024-01-01T00:00:00Z"]
     assert urls[6] == "https://api/contacts/9"

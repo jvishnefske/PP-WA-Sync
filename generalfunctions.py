@@ -17,6 +17,9 @@ from parsing import (
 
 log = logging.getLogger(__name__)
 
+# OData query option that makes Wild Apricot answer synchronously.
+ASYNC = "$async"
+
 RESOURCE_NAMES = {
     "Contacts": "contacts",
     "Events": "events",
@@ -110,7 +113,7 @@ def get_payments_by_contact_id(contact_id, start_date=None, end_date=None):
 
 
 def get_invoices_by_contact_id(contact_id, unpaid_only=False):
-    params = {"$top": "10", "$async": "false", "contactId": str(contact_id)}
+    params = {"$top": "10", ASYNC: "false", "contactId": str(contact_id)}
     if unpaid_only:
         params["unpaidOnly"] = "true"
     return wa().get("invoices", **params)
@@ -154,7 +157,7 @@ def contact_filter(email, first_name=None, last_name=None):
 
 def get_members_by_email_and_name(email, first_name, last_name):
     return wa().get("contacts", **{"$filter": contact_filter(email, first_name, last_name), "$top": "20",
-                                   "$async": "false"}).Contacts
+                                   ASYNC: "false"}).Contacts
 
 
 # Audit log
@@ -163,7 +166,7 @@ def get_audit_log(number=10, skip=0, start_date=None, end_date=None):
     end_date = end_date or datetime.now(UTC).date()
     start_date = start_date or end_date - timedelta(days=3000)
     return wa().get("audit_log", StartDate=start_date.isoformat(), EndDate=end_date.isoformat(), **{
-        "$async": "false", "$top": number, "$skip": skip})
+        ASYNC: "false", "$top": number, "$skip": skip})
 
 
 def get_audit_log_by_id(item_id):

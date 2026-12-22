@@ -92,7 +92,8 @@ def test_applies_payment_to_open_invoice(session):
     paypal = FakePayPal()
     ctx = context(session, wa, paypal)
     assert ap.run(ctx) == {"applied": 1}
-    assert wa.created_payments[0][0] == 42 and wa.created_payments[0][2]["tender_id"] == 506396
+    assert wa.created_payments[0][0] == 42
+    assert wa.created_payments[0][2]["tender_id"] == 506396
     assert wa.allocations == [(901, 500, "25.00")]
     assert wa.renewals[0][2] == "Active"
     assert paypal.range == (datetime(2024, 1, 4, tzinfo=UTC).date(), NOW.date())
@@ -144,9 +145,9 @@ def test_inactive_profile_is_marked_ended_and_paypal_retries(session):
     ctx = context(session, FakeWa(), FakePayPal(state="Cancelled", failures=2))
     assert ap.run(ctx) == {"ended": 1}
     assert session.get(db.Link, "I-ONE").ended
-    session2 = db.open_session("sqlite://")
+    failing = context(db.open_session("sqlite://"), FakeWa(), FakePayPal(failures=99))
     with pytest.raises(PayPalError):
-        ap.run(context(session2, FakeWa(), FakePayPal(failures=99)))
+        ap.run(failing)
     session3 = db.open_session("sqlite://")
     assert ap.run(context(session3, FakeWa(), FakePayPal(state=None))) == {"ended": 1}
 
@@ -159,7 +160,10 @@ def test_build_context_and_main(monkeypatch, session):
     monkeypatch.setenv("PPWA_TEST_CONTACT_ID", "7")
     monkeypatch.setenv("PPWA_LOOKBACK_DAYS", "3")
     ctx = ap.build_context(ap.parse_args(["--interactive"]), session)
-    assert ctx.test_mode and ctx.test_contact_id == 7 and ctx.days == 3 and ctx.approve is ap.prompt
+    assert ctx.test_mode
+    assert ctx.test_contact_id == 7
+    assert ctx.days == 3
+    assert ctx.approve is ap.prompt
     answers = iter(["maybe", "Y"])
     monkeypatch.setattr("builtins.input", lambda _question: next(answers))
     assert ap.prompt("ok?") is True
@@ -180,9 +184,11 @@ def test_get_links_scan_resume_and_save(session):
         return pages[skip]
 
     assert get_links.run(session, fetch=fetch, sleep=lambda _s: None) == (1, 1)
-    assert session.get(db.Link, "I-A").wa_id == 1 and session.get(db.Link, "I-B").ended
+    assert session.get(db.Link, "I-A").wa_id == 1
+    assert session.get(db.Link, "I-B").ended
     status = session.query(db.Status).one()
-    assert status.complete and status.skip == 200
+    assert status.complete
+    assert status.skip == 200
     assert get_links.save_links(session, {"I-A": 1}, {"I-A": 1}) == (0, 1)
 
 
@@ -224,9 +230,20 @@ def test_compare_payments(monkeypatch):
 def test_subscription_ids_csv(monkeypatch, tmp_path):
     monkeypatch.setattr(gsi.generalfunctions, "get_contact_and_subscription_ids",
                         lambda number, skip: [dict.fromkeys(gsi.FIELDS, "v")])
-    out = tmp_path / "out.csv"
-    assert gsi.main(["--output", str(out)]) == 0
-    assert out.read_text().splitlines()[0] == ",".join(gsi.FIELDS)
+    monkeypatch.setenv("PPWA_DATA_DIR", str(tmp_path))
+    assert gsi.main(["--output", "out.csv"]) == 0
+    assert (tmp_path / "out.csv").read_text().splitlines()[0] == ",".join(gsi.FIELDS)
+
+
+@pytest.mark.parametrize("name", ["../out.csv", "/var/out.csv", "sub/out.csv", "..", ""])
+def test_subscription_ids_output_stays_in_data_dir(monkeypatch, tmp_path, name):
+    monkeypatch.setattr(gsi.generalfunctions, "get_contact_and_subscription_ids",
+                        lambda number, skip: pytest.fail("no rows should be fetched"))
+    monkeypatch.setenv("PPWA_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(SystemExit) as exit_info:
+        gsi.main(["--output", name])
+    assert exit_info.value.code == 2
+    assert not (tmp_path / "out.csv").exists()
 
 
 def test_sync_exit_codes(monkeypatch, session):
@@ -242,10 +259,22 @@ def test_sync_exit_codes(monkeypatch, session):
 def test_compare_main(monkeypatch, tmp_path):
     csv_file = tmp_path / "p.csv"
     csv_file.write_text("firstname,lastname,email,paymentdate,amount\n")
+    monkeypatch.setenv("PPWA_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(cmp, "compare", lambda rows, confirm=None: [])
-    assert cmp.main([str(csv_file)]) == 0
+    assert cmp.main(["p.csv"]) == 0
     monkeypatch.setattr(cmp, "compare", lambda rows, confirm=None: [{"email": "x"}])
-    assert cmp.main([str(csv_file)]) == 0
+    assert cmp.main(["p.csv"]) == 0
+
+
+def test_compare_main_refuses_paths_outside_data_dir(monkeypatch, tmp_path):
+    outside = tmp_path / "secret.csv"
+    outside.write_text("firstname,lastname,email,paymentdate,amount\n")
+    monkeypatch.setenv("PPWA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(cmp, "compare", lambda rows, confirm=None: pytest.fail("nothing should be read"))
+    for name in ("../secret.csv", str(outside)):
+        with pytest.raises(SystemExit) as exit_info:
+            cmp.main([name])
+        assert exit_info.value.code == 2
 
 
 def test_paypal_functions_use_environment(monkeypatch):

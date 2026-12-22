@@ -25,6 +25,7 @@ Manual tools: `get_paypal_subscription_ids.py` (audit log to CSV) and
 | `PPWA_DATABASE_URL` | default `sqlite:///database` |
 | `PPWA_LOOKBACK_DAYS`, `PPWA_TENDER_ID` | defaults 16 and 506396 |
 | `PPWA_TEST_MODE`, `PPWA_TEST_CONTACT_ID` | dry run against one contact |
+| `PPWA_DATA_DIR` | folder of the CSV files that `get_paypal_subscription_ids.py` writes and `compare_payments_to_file.py` reads (default: current directory); those scripts take plain file names only |
 
 PayPal credentials are never read from source files (the old `paypalrestsdk.configure`
 block is gone, together with the archived SDK; `paypal_client.py` talks to the REST API).
@@ -34,7 +35,7 @@ block is gone, together with the archived SDK; `paypal_client.py` talks to the R
 ```sh
 pipenv install --dev
 pipenv run ruff check .
-pipenv run bandit -c pyproject.toml -r . -x ./tests,./fuzz,./wildapricot_api
+pipenv run bandit -c pyproject.toml -r . -x ./tests,./fuzz
 pipenv run pytest            # PayPal and Wild Apricot are mocked
 ```
 

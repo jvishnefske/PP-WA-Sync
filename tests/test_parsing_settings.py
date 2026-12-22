@@ -1,3 +1,4 @@
+import pathlib
 import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -56,7 +57,9 @@ def test_wa_dates_round_trip():
 
 def test_profile_ids_and_quoting():
     assert is_profile_id("I-AB12CD34EF56")
-    assert not is_profile_id("I-../../x") and not is_profile_id("B-123") and not is_profile_id(None)
+    assert not is_profile_id("I-../../x")
+    assert not is_profile_id("B-123")
+    assert not is_profile_id(None)
     assert odata_string("O'Neil") == "'O''Neil'"
 
 
@@ -83,7 +86,8 @@ def test_settings_from_environment(tmp_path):
     assert settings.int_setting("N", 4, {}) == 4
     with pytest.raises(settings.SettingsError):
         settings.int_setting("N", 4, {"N": "-1"})
-    assert settings.test_mode({"PPWA_TEST_MODE": "1"}) and not settings.test_mode({})
+    assert settings.test_mode({"PPWA_TEST_MODE": "1"})
+    assert not settings.test_mode({})
 
 
 def test_paypal_credentials_never_come_from_source():
@@ -91,4 +95,23 @@ def test_paypal_credentials_never_come_from_source():
     root = pathlib.Path(__file__).resolve().parent.parent
     for path in root.glob("*.py"):
         text = path.read_text()
-        assert "client_secret\":" not in text.replace(" ", "") and "paypalrestsdk.configure" not in text, path
+        assert "client_secret\":" not in text.replace(" ", ""), path
+        assert "paypalrestsdk.configure" not in text, path
+
+
+def test_data_file_is_confined_to_the_data_dir(tmp_path):
+    env = {"PPWA_DATA_DIR": str(tmp_path)}
+    assert settings.data_dir(env) == tmp_path.resolve()
+    assert settings.data_file("report.csv", env) == tmp_path.resolve() / "report.csv"
+    assert settings.data_dir({}) == pathlib.Path.cwd().resolve()
+    for bad in ("../report.csv", "/etc/passwd", "sub/report.csv", "..", ".", ""):
+        with pytest.raises(settings.SettingsError):
+            settings.data_file(bad, env)
+
+
+def test_data_file_refuses_a_link_out_of_the_data_dir(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "link.csv").symlink_to(tmp_path / "elsewhere.csv")
+    with pytest.raises(settings.SettingsError):
+        settings.data_file("link.csv", {"PPWA_DATA_DIR": str(data)})

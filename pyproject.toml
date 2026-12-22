@@ -1,7 +1,6 @@
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-extend-exclude = ["wildapricot_api"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "S", "I", "UP", "DTZ", "C4", "SIM", "PIE", "RET"]
@@ -18,5 +17,3 @@ quote-style = "preserve"
 testpaths = ["tests"]
 filterwarnings = ["error::DeprecationWarning"]
 
-[tool.bandit]
-exclude_dirs = ["wildapricot_api"]
