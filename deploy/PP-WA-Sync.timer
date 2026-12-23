@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the PayPal to Wild Apricot payment sync every morning
+
+[Timer]
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

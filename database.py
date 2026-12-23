@@ -1,48 +1,59 @@
-from sqlalchemy import create_engine
-engine = create_engine('sqlite:///database', echo=False)
-from sqlalchemy.orm import sessionmaker
-Session = sessionmaker(bind=engine)
+"""Links between PayPal recurring profiles and Wild Apricot contacts, and processed payments."""
 
-from sqlalchemy.ext.declarative import declarative_base
+from contextlib import contextmanager
 
-Base = declarative_base()
+from sqlalchemy import Boolean, Integer, String, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
-from sqlalchemy import Column, Integer, String, Boolean
+import settings
 
+
+class Base(DeclarativeBase):
+    pass
 
 
 class Link(Base):
-    __tablename__ = 'link'
+    __tablename__ = "link"
 
-    recurring_id = Column(String, primary_key=True, autoincrement=False)
-    wa_id = Column(Integer)
-    ended = Column(Boolean, default=False)
+    recurring_id: Mapped[str] = mapped_column(String, primary_key=True, autoincrement=False)
+    wa_id: Mapped[int] = mapped_column(Integer)
+    ended: Mapped[bool] = mapped_column(Boolean, default=False)
 
     def __repr__(self):
-        return "<Link(recurring_id='%s', wa_id=%d)>" % (
-                            self.recurring_id, self.wa_id)
+        return f"<Link(recurring_id={self.recurring_id!r}, wa_id={self.wa_id})>"
+
 
 class Status(Base):
-    __tablename__ = 'status'
+    __tablename__ = "status"
 
-    id = Column(Integer, primary_key=True)
-    skip = Column(Integer)
-    complete = Column(Boolean)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    skip: Mapped[int] = mapped_column(Integer, default=0)
+    complete: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     def __repr__(self):
-        return "<Status(id=%d, skip=%d, complete=%b)>" % (
-                        self.id, self.skip, self.complete)
+        return f"<Status(id={self.id}, skip={self.skip}, complete={self.complete})>"
+
 
 class Payment(Base):
-    __tablename__ = 'payment'
+    __tablename__ = "payment"
 
-    pp_transaction_id = Column(String, primary_key=True, autoincrement=False)
-    wa_payment_id = Column(String)
+    pp_transaction_id: Mapped[str] = mapped_column(String, primary_key=True, autoincrement=False)
+    wa_payment_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
     def __repr__(self):
-        return "<Payment(pp_transaction_id=%s, wa_payment_id=%s)>"
+        return f"<Payment(pp_transaction_id={self.pp_transaction_id!r}, wa_payment_id={self.wa_payment_id!r})>"
 
 
-Base.metadata.create_all(engine)
+@contextmanager
+def open_session(url=None):
+    """Create the tables if needed and yield a session bound to ``url``.
 
-session = Session()
+    The session is closed and the engine's connections released on exit, also after an error.
+    """
+    engine = create_engine(url or settings.database_url())
+    try:
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as session:
+            yield session
+    finally:
+        engine.dispose()

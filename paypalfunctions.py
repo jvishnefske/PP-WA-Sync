@@ -1,38 +1,21 @@
-import paypalrestsdk 
-import logging
+"""Billing-agreement lookups used by the sync scripts."""
 
-from paypalrestsdk import Payment, BillingAgreement, ResourceNotFound
-#logging.basicConfig(level=logging.INFO)
+from functools import lru_cache
 
-#See the paypal api docs for how to do this with environment 
-#paypalrestsdk.configure({
-  #"mode": "sandbox", # sandbox or live
-  #"client_id": None,
-  #"client_secret": None })
+import settings
+from paypal_client import PayPalClient
 
 
-#IDs should be of the form I-xxxxxxxxxxxx for billing agreements. 
-def get_billingAgreement_by_ID(pp_ID, debug = False):
-	try:
-		billing_agreement = BillingAgreement.find(str(pp_ID))
-		if debug: 
-			print("Got Billing Agreement Details for Billing Agreement[%s]" % (billing_agreement.id))
-			print(billing_agreement)
-		return(billing_agreement)
-	except ResourceNotFound as error:
-		if debug:
-			print("Billing Agreement Not Found")
-		return None
+@lru_cache(maxsize=1)
+def client():
+    client_id, client_secret, mode = settings.paypal_credentials()
+    return PayPalClient(client_id, client_secret, mode)
 
-def get_transactions_by_BillingAgreement_ID(pp_ID, start_date="2010-01-01", end_date="2030-12-31", debug = False):
-	try:
-		billing_agreement = paypalrestsdk.BillingAgreement.find(pp_ID)
-		transactions = billing_agreement.search_transactions(start_date, end_date)
-		if debug:
-			for transaction in transactions.agreement_transaction_list:
-				print("  -> Transaction[%s]" % (transaction.transaction_id))
-				print(transaction)
-		return transactions
 
-	except ResourceNotFound as error:
-		print("Billing Agreement Not Found")
+def get_billing_agreement(profile_id):
+    """Agreement (``I-xxxxxxxxxxxx``) as a dict, or None if PayPal does not know it."""
+    return client().get_billing_agreement(str(profile_id))
+
+
+def get_agreement_transactions(profile_id, start_date, end_date):
+    return client().get_agreement_transactions(str(profile_id), start_date, end_date)

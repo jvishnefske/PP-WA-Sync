@@ -1,0 +1,23 @@
+[Unit]
+Description=MakeICT PayPal to Wild Apricot payment sync (one run; started by PP-WA-Sync.timer)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=pp-wa-sync
+Image=ghcr.io/jvishnefske/pp-wa-sync:main
+AutoUpdate=registry
+# WA_API_KEY, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_MODE (see PP-WA-Sync.env.example)
+EnvironmentFile=/etc/makeict/PP-WA-Sync.env
+Volume=pp-wa-sync-data:/var/lib/pp-wa-sync:U,Z
+UserNS=auto
+User=10001
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=ALL
+
+[Service]
+Type=oneshot
+TimeoutStartSec=1h
+# Exit code 3 means some PayPal transactions are waiting for a person (see the journal);
+# the unit then shows as failed so it gets noticed.
