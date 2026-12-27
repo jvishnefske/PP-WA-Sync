@@ -41,4 +41,5 @@ pipenv run pytest            # PayPal and Wild Apricot are mocked
 
 CI: `.github/workflows/ci.yml` (ruff, bandit, pytest, pip-audit, container build, deploy
 checks), `fuzz.yml` (audit-log/PayPal parsers), `publish.yml` (signed image + deploy bundle
-from `main`). SonarCloud automatic analysis reads `.sonarcloud.properties`.
+from `main`), `sonar.yml` (tests with coverage, then the SonarCloud scan; settings in
+`sonar-project.properties`, needs the `SONAR_TOKEN` secret).

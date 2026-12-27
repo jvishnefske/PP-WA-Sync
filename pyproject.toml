@@ -17,3 +17,7 @@ quote-style = "preserve"
 testpaths = ["tests"]
 filterwarnings = ["error::DeprecationWarning"]
 
+
+[tool.coverage.run]
+# Repo-relative file names in coverage.xml, so SonarCloud matches them to its sources.
+relative_files = true
